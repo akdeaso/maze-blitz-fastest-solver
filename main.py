@@ -1,208 +1,180 @@
-"""64-Maze Blitz: exact shortest-path solver (BFS), pure Python 3.13 stdlib.
+#!/usr/bin/env python3
+"""64-Maze Blitz: fastest exact shortest-path solver for batches of grid mazes.
 
-Reads a batch of mazes from /input/<id>.in and writes one answer per maze
-to /output/<id>.out: the fewest 4-directional steps from 'S' to 'E', or -1
-if unreachable. stdin/stdout are not used.
+Reads every ``*.in`` file in the input directory (``MAKEFUN_INPUT_DIR``,
+default ``/input``) and writes one ``*.out`` file per input into the output
+directory (``MAKEFUN_OUTPUT_DIR``, default ``/output``), same stem, one
+answer line per maze, in input order, no header.
 
-Method: bidirectional breadth-first search over a flat grid padded with
-walls, with one shared distance array (positive = distance from 'S' + 1,
-negative = -(distance from 'E' + 1), 0 = unvisited). The side with the
-smaller frontier expands next; a meeting is scored exactly from the other
-side's stored distance, taking the minimum over the whole new layer. If
-both frontiers stay tiny for many layers the maze is a thin corridor, so
-the search finishes one-sided from 'S' (same distance array, no restart).
-Exact: plain BFS, no heuristic, no diagonal moves, no wrapping.
+Input format (per file): first line ``T`` (number of mazes), then per maze a
+line ``R C`` followed by ``R`` lines of exactly ``C`` characters: ``.`` open,
+``#`` wall, ``S`` start, ``E`` exit.  Exactly one ``S`` and one ``E`` per
+maze, on different cells.  The answer per maze is the fewest 4-directional
+steps from ``S`` to ``E``, or ``-1`` when ``E`` cannot be reached.
+
+Method: bidirectional breadth-first search on a flat grid padded with a
+one-cell wall border, so neighbour lookup needs no bounds checks.  The two
+frontiers grow layer by layer; the first layer in which they meet yields the
+exact shortest distance (the minimum over that layer's meetings).  A maze
+with no walls at all is answered directly by the Manhattan distance.  Only
+the Python standard library is used; there is no network access.
 """
-import sys, os
 
-TVIS = bytes(1 if b == 35 else 0 for b in range(256))  # '#' -> 1, else -> 0
-_SWITCH_LAYERS = 60
-_SWITCH_CELLS = 6
+import os
 
-
-def parse(data):
-    lines = data.split(b'\n')
-    t = int(lines[0])
-    pos = 1
-    mazes = []
-    for _ in range(t):
-        R, C = map(int, lines[pos].split())
-        pos += 1
-        rows = lines[pos:pos + R]
-        pos += R
-        s = e = None
-        for r, row in enumerate(rows):
-            if s is None:
-                j = row.find(b'S')
-                if j >= 0:
-                    s = (r, j)
-            if e is None:
-                j = row.find(b'E')
-                if j >= 0:
-                    e = (r, j)
-        mazes.append((R, C, rows, s, e))
-    return mazes
+WALL = 35  # ord('#')
 
 
-def _finish(frontier, dist, walls, end, d, W):
-    """One-sided BFS from 'S', continuing from frontier at distance d."""
-    while frontier:
-        nxt = []
-        ap = nxt.append
-        nd = d + 1
-        for idx in frontier:
-            if idx == end:
-                return d
-            nb = idx - W
-            if dist[nb] <= 0 and not walls[nb]:
-                dist[nb] = nd + 1
-                ap(nb)
-            nb = idx + W
-            if dist[nb] <= 0 and not walls[nb]:
-                dist[nb] = nd + 1
-                ap(nb)
-            nb = idx - 1
-            if dist[nb] <= 0 and not walls[nb]:
-                dist[nb] = nd + 1
-                ap(nb)
-            nb = idx + 1
-            if dist[nb] <= 0 and not walls[nb]:
-                dist[nb] = nd + 1
-                ap(nb)
-        frontier = nxt
-        d = nd
+def _solve_maze(flat, rows, cols, start, goal):
+    """Shortest 4-directional distance from start to goal in a flat grid.
+
+    ``flat`` is the maze as ``rows * cols`` bytes ('.', '#', 'S', 'E').
+    ``start`` and ``goal`` are flat indices of 'S' and 'E'.  Returns the
+    number of steps, or -1 when the goal is unreachable.
+    """
+    # No walls: the Manhattan distance is the shortest path.
+    if WALL not in flat:
+        sr, sc = divmod(start, cols)
+        gr, gc = divmod(goal, cols)
+        return abs(sr - gr) + abs(sc - gc)
+
+    # Pad the grid with a wall border so neighbours never leave the grid.
+    width = cols + 2
+    size = (rows + 2) * width
+    grid = bytearray(b'#' * size)
+    for r in range(rows):
+        src = r * cols
+        dst = (r + 1) * width + 1
+        grid[dst:dst + cols] = flat[src:src + cols]
+    s = (start // cols + 1) * width + (start % cols) + 1
+    e = (goal // cols + 1) * width + (goal % cols) + 1
+
+    dist_s = [-1] * size
+    dist_e = [-1] * size
+    dist_s[s] = 0
+    dist_e[e] = 0
+    front_s = [s]
+    front_e = [e]
+    while front_s and front_e:
+        # Always grow the smaller frontier: when one end sits boxed in a
+        # pocket, that side exhausts (or meets) cheaply instead of paying
+        # for layer after layer of the wide-open side.  Neighbours are
+        # unrolled to skip building a tuple per cell.
+        if len(front_s) <= len(front_e):
+            nxt = []
+            best = -1
+            for u in front_s:
+                du = dist_s[u] + 1
+                v = u - 1
+                if grid[v] != WALL and dist_s[v] < 0:
+                    dist_s[v] = du
+                    if dist_e[v] >= 0:
+                        cand = du + dist_e[v]
+                        if best < 0 or cand < best:
+                            best = cand
+                    nxt.append(v)
+                v = u + 1
+                if grid[v] != WALL and dist_s[v] < 0:
+                    dist_s[v] = du
+                    if dist_e[v] >= 0:
+                        cand = du + dist_e[v]
+                        if best < 0 or cand < best:
+                            best = cand
+                    nxt.append(v)
+                v = u - width
+                if grid[v] != WALL and dist_s[v] < 0:
+                    dist_s[v] = du
+                    if dist_e[v] >= 0:
+                        cand = du + dist_e[v]
+                        if best < 0 or cand < best:
+                            best = cand
+                    nxt.append(v)
+                v = u + width
+                if grid[v] != WALL and dist_s[v] < 0:
+                    dist_s[v] = du
+                    if dist_e[v] >= 0:
+                        cand = du + dist_e[v]
+                        if best < 0 or cand < best:
+                            best = cand
+                    nxt.append(v)
+            if best >= 0:
+                return best
+            front_s = nxt
+        else:
+            nxt = []
+            best = -1
+            for u in front_e:
+                du = dist_e[u] + 1
+                v = u - 1
+                if grid[v] != WALL and dist_e[v] < 0:
+                    dist_e[v] = du
+                    if dist_s[v] >= 0:
+                        cand = du + dist_s[v]
+                        if best < 0 or cand < best:
+                            best = cand
+                    nxt.append(v)
+                v = u + 1
+                if grid[v] != WALL and dist_e[v] < 0:
+                    dist_e[v] = du
+                    if dist_s[v] >= 0:
+                        cand = du + dist_s[v]
+                        if best < 0 or cand < best:
+                            best = cand
+                    nxt.append(v)
+                v = u - width
+                if grid[v] != WALL and dist_e[v] < 0:
+                    dist_e[v] = du
+                    if dist_s[v] >= 0:
+                        cand = du + dist_s[v]
+                        if best < 0 or cand < best:
+                            best = cand
+                    nxt.append(v)
+                v = u + width
+                if grid[v] != WALL and dist_e[v] < 0:
+                    dist_e[v] = du
+                    if dist_s[v] >= 0:
+                        cand = du + dist_s[v]
+                        if best < 0 or cand < best:
+                            best = cand
+                    nxt.append(v)
+            if best >= 0:
+                return best
+            front_e = nxt
     return -1
 
 
-def solve_one(R, C, rows, s, e):
-    if s is None or e is None:
-        return -1
-    W = C + 2
-    n = (R + 2) * W
-    walls = bytearray(b'\x01' * n)
-    for r, row in enumerate(rows):
-        walls[(r + 1) * W + 1:(r + 1) * W + 1 + C] = row.translate(TVIS)
-    start = (s[0] + 1) * W + s[1] + 1
-    end = (e[0] + 1) * W + e[1] + 1
-    dist = [0] * n
-    dist[start] = 1
-    dist[end] = -1
-    fA = [start]
-    fB = [end]
-    da = db = 0
-    BIG = 10 ** 9
-    while True:
-        if len(fA) <= len(fB):
-            nxt = []
-            ap = nxt.append
-            best = BIG
-            nd = da + 1
-            for idx in fA:
-                nb = idx - W
-                v = dist[nb]
-                if v == 0 and not walls[nb]:
-                    dist[nb] = nd + 1
-                    ap(nb)
-                elif v < 0 and nd - v - 1 < best:
-                    best = nd - v - 1
-                nb = idx + W
-                v = dist[nb]
-                if v == 0 and not walls[nb]:
-                    dist[nb] = nd + 1
-                    ap(nb)
-                elif v < 0 and nd - v - 1 < best:
-                    best = nd - v - 1
-                nb = idx - 1
-                v = dist[nb]
-                if v == 0 and not walls[nb]:
-                    dist[nb] = nd + 1
-                    ap(nb)
-                elif v < 0 and nd - v - 1 < best:
-                    best = nd - v - 1
-                nb = idx + 1
-                v = dist[nb]
-                if v == 0 and not walls[nb]:
-                    dist[nb] = nd + 1
-                    ap(nb)
-                elif v < 0 and nd - v - 1 < best:
-                    best = nd - v - 1
-            if best != BIG:
-                return best
-            if not nxt:
-                return -1
-            da = nd
-            fA = nxt
-            if da + db >= _SWITCH_LAYERS and len(fA) <= _SWITCH_CELLS and len(fB) <= _SWITCH_CELLS:
-                return _finish(fA, dist, walls, end, da, W)
-        else:
-            nxt = []
-            ap = nxt.append
-            best = BIG
-            nd = db + 1
-            for idx in fB:
-                nb = idx - W
-                v = dist[nb]
-                if v == 0 and not walls[nb]:
-                    dist[nb] = -(nd + 1)
-                    ap(nb)
-                elif v > 0 and nd + v - 1 < best:
-                    best = nd + v - 1
-                nb = idx + W
-                v = dist[nb]
-                if v == 0 and not walls[nb]:
-                    dist[nb] = -(nd + 1)
-                    ap(nb)
-                elif v > 0 and nd + v - 1 < best:
-                    best = nd + v - 1
-                nb = idx - 1
-                v = dist[nb]
-                if v == 0 and not walls[nb]:
-                    dist[nb] = -(nd + 1)
-                    ap(nb)
-                elif v > 0 and nd + v - 1 < best:
-                    best = nd + v - 1
-                nb = idx + 1
-                v = dist[nb]
-                if v == 0 and not walls[nb]:
-                    dist[nb] = -(nd + 1)
-                    ap(nb)
-                elif v > 0 and nd + v - 1 < best:
-                    best = nd + v - 1
-            if best != BIG:
-                return best
-            if not nxt:
-                return -1
-            db = nd
-            fB = nxt
-            if da + db >= _SWITCH_LAYERS and len(fA) <= _SWITCH_CELLS and len(fB) <= _SWITCH_CELLS:
-                return _finish(fA, dist, walls, end, da, W)
+def solve_batch(data):
+    """Solve one whole input file; return the output bytes."""
+    lines = data.split(b'\n')
+    total = int(lines[0])
+    pos = 1
+    answers = []
+    for _ in range(total):
+        r, c = lines[pos].split()
+        rows, cols = int(r), int(c)
+        pos += 1
+        flat = b''.join(lines[pos:pos + rows])
+        pos += rows
+        answers.append(str(_solve_maze(
+            flat, rows, cols,
+            flat.find(b'S'), flat.find(b'E'),
+        )))
+    return ('\n'.join(answers) + '\n').encode('ascii')
 
 
-def solve_data(data):
-    return [solve_one(R, C, rows, s, e) for R, C, rows, s, e in parse(data)]
-
-
-def main(argv):
-    if len(argv) >= 3:
-        in_path, out_path = argv[1], argv[2]
-    elif len(argv) == 2:
-        in_path, out_path = argv[1], argv[1] + '.out'
-    else:
-        in_dir = os.environ.get('MAKEFUN_INPUT_DIR', '/input')
-        out_dir = os.environ.get('MAKEFUN_OUTPUT_DIR', '/output')
-        names = os.listdir(in_dir)
-        in_path = in_dir + '/' + names[0]
-        out_path = out_dir + '/' + names[0][:-3] + '.out'
-    with open(in_path, 'rb') as fh:
-        data = fh.read()
-    ans = solve_data(data)
-    out = ('\n'.join(str(a) for a in ans) + '\n').encode()
-    d = os.path.dirname(out_path)
-    if d:
-        os.makedirs(d, exist_ok=True)
-    with open(out_path, 'wb') as fh:
-        fh.write(out)
+def main():
+    in_dir = os.environ.get('MAKEFUN_INPUT_DIR', '/input')
+    out_dir = os.environ.get('MAKEFUN_OUTPUT_DIR', '/output')
+    os.makedirs(out_dir, exist_ok=True)
+    for name in sorted(os.listdir(in_dir)):
+        if not name.endswith('.in'):
+            continue
+        with open(os.path.join(in_dir, name), 'rb') as f:
+            data = f.read()
+        out = solve_batch(data)
+        with open(os.path.join(out_dir, name[:-3] + '.out'), 'wb') as f:
+            f.write(out)
 
 
 if __name__ == '__main__':
-    main(sys.argv)
+    main()
