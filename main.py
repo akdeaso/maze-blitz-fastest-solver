@@ -188,9 +188,11 @@ def main(argv):
     elif len(argv) == 2:
         in_path, out_path = argv[1], argv[1] + '.out'
     else:
-        names = os.listdir('/input')
-        in_path = '/input/' + names[0]
-        out_path = '/output/' + names[0][:-3] + '.out'
+        in_dir = os.environ.get('MAKEFUN_INPUT_DIR', '/input')
+        out_dir = os.environ.get('MAKEFUN_OUTPUT_DIR', '/output')
+        names = os.listdir(in_dir)
+        in_path = in_dir + '/' + names[0]
+        out_path = out_dir + '/' + names[0][:-3] + '.out'
     with open(in_path, 'rb') as fh:
         data = fh.read()
     ans = solve_data(data)
