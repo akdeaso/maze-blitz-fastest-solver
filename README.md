@@ -56,21 +56,34 @@ Expected output:
 
 ## How the solver works
 
-- **Bidirectional BFS.** Two breadth-first searches grow from `S` and from
-  `E` at the same time, layer by layer, always expanding the smaller
-  frontier first. The first layer where the frontiers meet yields the exact
-  shortest distance (the minimum over that layer's meetings). When one end
-  is boxed in a pocket, that side exhausts cheaply instead of paying for
-  layer after layer of the wide-open side.
-- **Flat grid with a wall border.** The maze is stored as one flat byte
-  array padded with a one-cell `#` border, so neighbour lookup is plain
-  index arithmetic (`u - 1`, `u + 1`, `u - width`, `u + width`) with no
-  bounds checks, no row/column pairs, and no wrapping at the edges.
+- **Bidirectional, layer-synchronous BFS.** Two breadth-first searches
+  grow from `S` and from `E`, one whole layer at a time, always expanding
+  the smaller frontier next. Because the grid graph is bipartite, the first
+  new layer of one side that touches the other side's frontier gives the
+  exact shortest distance. When one end is boxed in a pocket, that side
+  exhausts cheaply instead of paying for the wide-open side.
+- **Three expansion engines, chosen per layer.**
+  - *Bitboards* for wide frontiers: the maze is one Python big integer
+    (one bit per cell; the newline byte of every row doubles as a wall
+    column, plus a wall row above and below). One BFS layer of the whole
+    maze is five C-level shift/or operations and a mask:
+    `y = f << 1 | f << w; next = (y | y >> (w + 1)) & free`.
+  - *Per-cell lists* for thin frontiers, on a flat byte grid with the same
+    padding, so neighbours are plain index arithmetic with no bounds
+    checks.
+  - *Corridor jumps* for a frontier of one or two cells sitting at the
+    mouths of straight corridors: the runs are measured and claimed with
+    C-level `bytearray` slice searches (`find` on plain or strided slices),
+    advancing many layers in one step while staying layer-synchronous.
+  Wall-heavy mazes start cell by cell and open ones as bitboards; the
+  search then switches engines with the frontier size (with hysteresis,
+  and frontier counts sampled every few layers because `bit_count` is the
+  costliest operation of a bitboard layer).
 - **Open-grid fast path.** A maze with no walls at all is answered directly
   by the Manhattan distance between `S` and `E`.
-- **Fast byte parsing.** The whole input file is read as bytes and split
-  once; mazes are handled as flat byte strings. No per-cell Python objects,
-  no dictionaries or sets in the search.
+- **Fast byte parsing.** The whole input file is read as bytes; every maze
+  is sliced straight out of the raw text and translated in one C-level
+  call. No per-cell Python objects, no dictionaries or sets in the search.
 - **Exactness.** Only up/down/left/right moves, no diagonals, no edge
   wrapping, no assumption that mazes are square, and no step cap: a maze is
   reported unreachable only after a frontier is exhausted.
@@ -87,8 +100,9 @@ Expected output:
 - The solver is deterministic: the same input file always produces the
   same output bytes (the grader runs each entry twice and compares them).
 - A single test can hold up to 250,000 cells in total; the solver keeps
-  two flat integer distance arrays per maze and nothing per cell beyond
-  that, well inside the 1024 MB limit.
+  two byte grids or a few big integers per maze, a few hundred kilobytes
+  at most, well inside the 1024 MB limit.
+- Input with `\r\n` line endings or blank lines between mazes is accepted.
 
 ## License
 
