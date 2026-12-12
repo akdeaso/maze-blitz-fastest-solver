@@ -21,7 +21,7 @@ output:
 MAKEFUN_INPUT_DIR=/input MAKEFUN_OUTPUT_DIR=/output python3 main.py
 ```
 
-Without those variables it defaults to `/input` and `/output`. Every
+Without those variables it defaults to `/input` and `/output`. The single
 `<id>.in` file in the input directory produces a `<id>.out` file with the
 same stem, one answer line per maze, in input order, with no header.
 
@@ -56,37 +56,31 @@ Expected output:
 
 ## How the solver works
 
-- **Bidirectional, layer-synchronous BFS.** Two breadth-first searches
-  grow from `S` and from `E`, one whole layer at a time, always expanding
-  the smaller frontier next. Because the grid graph is bipartite, the first
-  new layer of one side that touches the other side's frontier gives the
-  exact shortest distance. When one end is boxed in a pocket, that side
-  exhausts cheaply instead of paying for the wide-open side.
-- **Three expansion engines, chosen per layer.**
-  - *Bitboards* for wide frontiers: the maze is one Python big integer
-    (one bit per cell; the newline byte of every row doubles as a wall
-    column, plus a wall row above and below). One BFS layer of the whole
-    maze is five C-level shift/or operations and a mask:
-    `y = f << 1 | f << w; next = (y | y >> (w + 1)) & free`.
-  - *Per-cell lists* for thin frontiers, on a flat byte grid with the same
-    padding, so neighbours are plain index arithmetic with no bounds
-    checks.
-  - *Corridor jumps* for a frontier of one or two cells sitting at the
-    mouths of straight corridors: the runs are measured and claimed with
-    C-level `bytearray` slice searches (`find` on plain or strided slices),
-    advancing many layers in one step while staying layer-synchronous.
-  Wall-heavy mazes start cell by cell and open ones as bitboards; the
-  search then switches engines with the frontier size (with hysteresis,
-  and frontier counts sampled every few layers because `bit_count` is the
-  costliest operation of a bitboard layer).
-- **Open-grid fast path.** A maze with no walls at all is answered directly
-  by the Manhattan distance between `S` and `E`.
-- **Fast byte parsing.** The whole input file is read as bytes; every maze
-  is sliced straight out of the raw text and translated in one C-level
-  call. No per-cell Python objects, no dictionaries or sets in the search.
+- **Slim bitboard main.** `main.py` is deliberately small so each run pays
+  little to compile it. A maze becomes one Python big integer: open cells
+  are 1 bits, walls and the newline at each row end are 0 bits (the newline
+  doubles as a wall column, so steps never wrap between rows). Parsing is
+  C-level throughout: the batch is read as bytes, each maze is sliced out
+  of the raw text, translated to binary digits in one call, and converted
+  with `int(..., 2)`.
+- **Bidirectional BFS, strict alternation.** Two searches grow from `S`
+  and from `E`, one whole layer at a time in strict alternation. One layer
+  is a bitboard dilation (`y = f << 1 | f << w`, then
+  `(y | y >> (w + 1)) & avail`, where `avail` tracks unvisited open
+  cells). With strict alternation on a bipartite grid, the first layer
+  that touches the other side's frontier gives the exact distance; a side
+  that runs out of cells proves the maze unreachable.
+- **Corridor engines, imported lazily.** If after 32 layers both
+  frontiers are still only a few cells wide, the maze is a corridor
+  system where big-integer layers waste work on the whole board. Only
+  then does `main.py` import `corridor.py` (runs without such a maze
+  never compile it) and restart that maze with a corridor engine:
+  chain-walking Dijkstra over corridor junctions for one-cell-wide
+  corridors, jumping long straight runs with C-level `find` searches for
+  the next wall or side opening; per-cell bidirectional BFS on a flat
+  byte grid for wider corridors.
 - **Exactness.** Only up/down/left/right moves, no diagonals, no edge
-  wrapping, no assumption that mazes are square, and no step cap: a maze is
-  reported unreachable only after a frontier is exhausted.
+  wrapping, no assumption that mazes are square, and no step cap.
 
 ## Correctness notes
 
@@ -102,7 +96,6 @@ Expected output:
 - A single test can hold up to 250,000 cells in total; the solver keeps
   two byte grids or a few big integers per maze, a few hundred kilobytes
   at most, well inside the 1024 MB limit.
-- Input with `\r\n` line endings or blank lines between mazes is accepted.
 
 ## License
 
